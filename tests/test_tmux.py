@@ -1,0 +1,129 @@
+"""Integration tests use only a uniquely named disposable tmux server."""
+
+import json
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import Iterator
+
+import pytest
+
+from tmux_control_center.tmux import Tmux, TmuxError
+
+
+@pytest.fixture
+def tmux() -> Iterator[Tmux]:
+    """Create an isolated tmux server and guarantee teardown after each test."""
+    if not shutil.which("tmux"):
+        pytest.skip("tmux is not installed")
+    adapter = Tmux(f"tcc-test-{uuid.uuid4().hex}")
+    adapter.run(
+        "-f", "/dev/null", "new-session", "-d", "-s", "test", "-x", "180", "-y", "50", "cat"
+    )
+    try:
+        yield adapter
+    finally:
+        adapter.run("kill-server")
+
+
+def test_layout_launch_reuse_and_live_monitors(tmux: Tmux) -> None:
+    """Verify geometry, live monitor processes, extra agents and idempotent launch."""
+    window_id = tmux.launch("test", "control-center", ["cat"], agents=2)
+    panes = [pane for pane in tmux.panes("test") if pane.window_id == window_id]
+    assert len(panes) == 4
+    assert sorted(pane.role for pane in panes) == ["dashboard", "gpu", "main", "main"]
+    gpu = next(pane for pane in panes if pane.role == "gpu")
+    dashboard = next(pane for pane in panes if pane.role == "dashboard")
+    gpu_geometry = tmux.run(
+        "display-message", "-p", "-t", gpu.pane_id, "#{pane_left},#{pane_top},#{pane_width}"
+    )
+    bottom_geometry = tmux.run(
+        "display-message",
+        "-p",
+        "-t",
+        dashboard.pane_id,
+        "#{pane_left},#{pane_top},#{pane_width},#{window_width}",
+    )
+    assert gpu_geometry.startswith("0,0,")
+    left, top, width, window_width = map(int, bottom_geometry.split(","))
+    assert left == 0 and top > 0 and width == window_width
+    assert tmux.launch("test", "control-center", ["cat"]) == window_id
+    assert len(tmux.panes("test")) == 5
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        gpu_screen = tmux.capture(gpu.pane_id)
+        table_screen = tmux.capture(dashboard.pane_id)
+        if "NVIDIA" in gpu_screen and "Session title" in table_screen:
+            break
+        time.sleep(0.1)
+    assert "NVIDIA" in gpu_screen
+    assert "Session title" in table_screen
+    assert not any(pane.dead for pane in tmux.panes("test"))
+    # Closing a monitor must leave all main panes alive.
+    tmux.run("kill-pane", "-t", gpu.pane_id)
+    assert len([pane for pane in tmux.panes("test") if pane.role == "main"]) == 2
+
+
+def test_literal_send_capture_focus_and_invalid_target(tmux: Tmux) -> None:
+    """Paste metacharacters literally into cat and focus by stable ID; reject broad targets."""
+    target = tmux.panes("test")[0].pane_id
+    message = "literal $(echo BAD) `echo BAD` ; Enter — unicode"
+    tmux.send(target, message, submit=True)
+    deadline = time.monotonic() + 2
+    while message not in tmux.capture(target) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert message in tmux.capture(target)
+    tmux.focus(target)
+    assert tmux.run("display-message", "-p", "-t", target, "#{pane_active}") == "1"
+    with pytest.raises(TmuxError, match="stable pane ID"):
+        tmux.send("test:", "text")
+    with pytest.raises(TmuxError, match="no longer exists"):
+        tmux.focus("%999999")
+
+
+def test_refuses_to_reuse_unrelated_window(tmux: Tmux) -> None:
+    """Do not change a user's existing non-dashboard window with the requested name."""
+    original = tmux.panes("test")[0]
+    tmux.run("rename-window", "-t", original.window_id, "control-center")
+    with pytest.raises(TmuxError, match="not a control center"):
+        tmux.launch("test", "control-center", ["cat"])
+    assert len(tmux.panes("test")) == 1
+
+
+def test_dead_pane_and_capture_line_limit(tmux: Tmux) -> None:
+    """Retain exited panes with an absent PID and bound capture output to the requested lines."""
+    target = tmux.panes("test")[0].pane_id
+    assert len(tmux.capture(target, 3).splitlines()) <= 3
+    tmux.run("set-option", "-w", "-t", target, "remain-on-exit", "on")
+    tmux.run("respawn-pane", "-k", "-t", target, "true")
+    deadline = time.monotonic() + 2
+    while not tmux.panes("test")[0].dead and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert tmux.panes("test")[0].dead
+
+
+def test_cli_json_snapshot_and_text_delivery(tmux: Tmux) -> None:
+    """Exercise the installed module's public list/send/capture CLI on the isolated server."""
+    command = [sys.executable, "-m", "tmux_control_center", "--socket", str(tmux.socket)]
+    listing = subprocess.run(
+        [*command, "list", "--session", "test"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=5,
+    )
+    windows = json.loads(listing.stdout)
+    assert len(windows) == 1
+    target = windows[0]["primary"]["pane"]["pane_id"]
+    subprocess.run(
+        [*command, "send", target, "CLI literal delivery", "--enter"], check=True, timeout=5
+    )
+    captured = subprocess.run(
+        [*command, "capture", target], capture_output=True, text=True, check=True, timeout=5
+    )
+    assert "CLI literal delivery" in captured.stdout
+    rejected = subprocess.run([*command, "send", target], capture_output=True, text=True, timeout=5)
+    assert rejected.returncode == 2
+    assert "either text or --file" in rejected.stderr

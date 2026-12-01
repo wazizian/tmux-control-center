@@ -1,0 +1,3 @@
+[flake8]
+select = VNE001,VNE002
+exclude = .venv,.git,.optmem,.mypy_cache,.pytest_cache,.ruff_cache
