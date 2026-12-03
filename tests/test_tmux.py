@@ -39,16 +39,25 @@ def test_layout_launch_reuse_and_live_monitors(tmux: Tmux) -> None:
     gpu_geometry = tmux.run(
         "display-message", "-p", "-t", gpu.pane_id, "#{pane_left},#{pane_top},#{pane_width}"
     )
-    bottom_geometry = tmux.run(
+    top_geometry = tmux.run(
         "display-message",
         "-p",
         "-t",
         dashboard.pane_id,
         "#{pane_left},#{pane_top},#{pane_width},#{window_width}",
     )
-    assert gpu_geometry.startswith("0,0,")
-    left, top, width, window_width = map(int, bottom_geometry.split(","))
-    assert left == 0 and top > 0 and width == window_width
+    gpu_left, gpu_top, gpu_width = map(int, gpu_geometry.split(","))
+    assert gpu_left == 0 and gpu_top > 0 and gpu_width < 180
+    left, top, width, window_width = map(int, top_geometry.split(","))
+    assert left == 0 and top == 0 and width == window_width
+    for main in (pane for pane in panes if pane.role == "main"):
+        main_left, main_top = map(
+            int,
+            tmux.run("display-message", "-p", "-t", main.pane_id, "#{pane_left},#{pane_top}").split(
+                ","
+            ),
+        )
+        assert main_left > gpu_left and main_top >= gpu_top
     assert tmux.launch("test", "control-center", ["cat"]) == window_id
     assert len(tmux.panes("test")) == 5
     deadline = time.monotonic() + 8
@@ -127,3 +136,25 @@ def test_cli_json_snapshot_and_text_delivery(tmux: Tmux) -> None:
     rejected = subprocess.run([*command, "send", target], capture_output=True, text=True, timeout=5)
     assert rejected.returncode == 2
     assert "either text or --file" in rejected.stderr
+
+
+async def test_expanded_dashboard_sends_to_real_pane_without_switching(tmux: Tmux) -> None:
+    """Deliver composer text through real tmux while another window remains selected."""
+    from textual.widgets import Input
+
+    from tmux_control_center.ui import DashboardApp
+
+    target = tmux.panes("test")[0].pane_id
+    other = tmux.run("new-window", "-t", "test:", "-P", "-F", "#{pane_id}", "cat")
+    tmux.focus(other)
+    selected = tmux.run("display-message", "-p", "-t", "test:", "#{window_id}")
+    app = DashboardApp(tmux, "test")
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.pause()
+        await pilot.press("tab")
+        assert app.expanded_pane == target
+        app.query_one("#message", Input).value = "Message from the expanded dashboard"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "Message from the expanded dashboard" in tmux.capture(target)
+        assert tmux.run("display-message", "-p", "-t", "test:", "#{window_id}") == selected

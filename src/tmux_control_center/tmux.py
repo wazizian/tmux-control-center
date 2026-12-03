@@ -140,7 +140,7 @@ class Tmux:
         ]
         gpu_command = shlex.join([*command, "gpu"])
         table_command = shlex.join([*command, "dashboard", "--session", session])
-        top_left = self.run(
+        top = self.run(
             "new-window",
             "-d",
             "-P",
@@ -150,40 +150,40 @@ class Tmux:
             f"{session}:",
             "-n",
             name,
-            gpu_command,
+            table_command,
         )
-        self.run("set-option", "-p", "-t", top_left, "@tcc_role", "gpu")
-        window_id = self.run("display-message", "-p", "-t", top_left, "#{window_id}")
+        self.run("set-option", "-p", "-t", top, "@tcc_role", "dashboard")
+        window_id = self.run("display-message", "-p", "-t", top, "#{window_id}")
         self.run("set-option", "-w", "-t", window_id, "automatic-rename", "off")
         self.run("set-option", "-w", "-t", window_id, "remain-on-exit", "on")
-        bottom = self.run(
+        bottom_left = self.run(
             "split-window",
             "-d",
             "-v",
             "-l",
-            "35%",
+            "50%",
             "-t",
-            top_left,
+            top,
             "-P",
             "-F",
             "#{pane_id}",
-            table_command,
+            gpu_command,
         )
-        self.run("set-option", "-p", "-t", bottom, "@tcc_role", "dashboard")
-        top_right = self.run(
+        self.run("set-option", "-p", "-t", bottom_left, "@tcc_role", "gpu")
+        bottom_right = self.run(
             "split-window",
             "-d",
             "-h",
             "-l",
             "70%",
             "-t",
-            top_left,
+            bottom_left,
             "-P",
             "-F",
             "#{pane_id}",
             shlex.join(agent_command),
         )
-        self.run("set-option", "-p", "-t", top_right, "@tcc_role", "main")
+        self.run("set-option", "-p", "-t", bottom_right, "@tcc_role", "main")
         for index in range(1, agents):
             extra = self.run(
                 "split-window",
@@ -192,12 +192,12 @@ class Tmux:
                 "-l",
                 f"{100 // (agents - index + 1)}%",
                 "-t",
-                top_right,
+                bottom_right,
                 "-P",
                 "-F",
                 "#{pane_id}",
                 shlex.join(agent_command),
             )
             self.run("set-option", "-p", "-t", extra, "@tcc_role", "main")
-        self.focus(top_right)
+        self.focus(bottom_right)
         return window_id

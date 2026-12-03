@@ -1,8 +1,7 @@
 # tmux control center
 
-Python 3.14, Textual and Rich dashboard in a native tmux window. NVIDIA utilization
-and VRAM at the top left, interactive Codex at the top right, and one agent row per
-tmux window across the bottom.
+Python 3.14, Textual and Rich dashboard in a native tmux window. One agent row per tmux window across the top, with NVIDIA utilization and VRAM
+at the bottom left and interactive Codex at the bottom right.
 
 ## Install and launch
 
@@ -61,9 +60,30 @@ while preserving indentation and visible text. Use `capture %3 --raw` to retain
 the original spacing. `--lines` limits terminal lines before cleanup; capture is
 a screen excerpt, not necessarily the agent's last response.
 
-In the table: arrows select rows, Enter jumps to the primary agent, `d` opens pane
-and message details, `r` refreshes, `q` closes the monitor. The detail view includes
-all agents in the window and supports jumping to their individual panes.
+In the table: arrows select rows, Enter jumps to the primary agent, and **Tab**
+expands the selected session beneath the list. The expanded view shows the full
+latest answer in a scrollable area and focuses a message field. **Enter** or the
+**Send** button sends to that pane without changing tmux focus. **Escape** collapses
+the view. Tab toggles expansion when the list has focus; elsewhere Tab/Shift+Tab
+move between the answer, composer and Send button. Space types a normal space in
+the message field.
+
+Replies refresh while you compose. Drafts survive refreshes and collapse/reopen
+within the running dashboard. The expanded view stays pinned to its displayed pane,
+even if another pane in that window becomes active. Failed sends keep the draft;
+inspect the pane before retrying, since a failure can occur after text was pasted.
+A disappearing session disables Send. Drafts are not saved across dashboard restarts.
+
+`d` opens live details. Select an agent with the arrow keys to see its recent
+terminal output (up to 120 lines), refreshed every second: visible progress,
+commands/tool activity and any reasoning summaries that the agent displays in its
+terminal. The **Latest answer** tab holds its full public response and refreshes
+with the dashboard. Details does not extract private reasoning from logs.
+Press `f` to pause/resume automatic scrolling; updates continue while paused.
+Enter explicitly jumps to the agent; Escape closes Details and stops its captures.
+
+`r` refreshes and `q` closes the monitor. Those letter shortcuts remain ordinary
+text while typing a message.
 
 ## Data and status
 
@@ -85,6 +105,16 @@ retained tmux panes show `exited`. Other agents are detected by process name and
 screen excerpts; they do not claim precise lifecycle status. One row represents each
 window; extra agents are counted and available in the detail view. Non-agent shell
 windows remain visible. Control-center windows, including their main agent panes, are excluded.
+
+### Claude Code support
+
+Claude Code currently has basic terminal integration: process-name detection,
+terminal capture/live Details, pane navigation, and the generic message composer.
+There is no Claude-specific session/transcript adapter, reliable working/idle
+tracking, full-answer extraction, or automatic skill onboarding. Its displayed
+message is a labeled screen excerpt; status may remain `unknown`. Generic tmux
+operations and mocked Claude detection are tested, but a real Claude Code session
+has not been verified end to end.
 
 ## Development
 
