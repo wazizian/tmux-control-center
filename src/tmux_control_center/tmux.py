@@ -96,10 +96,11 @@ class Tmux:
         if not any(pane.pane_id == pane_id for pane in self.panes()):
             raise TmuxError(f"Pane {pane_id} no longer exists.")
 
-    def capture(self, pane_id: str, lines: int = 80) -> str:
-        """Return at most the requested trailing screen/history lines from a pane."""
+    def capture(self, pane_id: str, lines: int = 80, *, history: bool = True) -> str:
+        """Capture trailing pane lines; history=False reads only the currently visible screen."""
         self.validate_pane(pane_id)
-        output = self.run("capture-pane", "-p", "-J", "-t", pane_id, "-S", f"-{lines}")
+        start = f"-{lines}" if history else "0"
+        output = self.run("capture-pane", "-p", "-J", "-t", pane_id, "-S", start)
         return "\n".join(output.splitlines()[-lines:])
 
     def send(self, pane_id: str, message: str, submit: bool = False) -> None:

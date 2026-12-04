@@ -153,23 +153,30 @@ Codex's private on-disk format may change; unrecognized data falls back to a lab
 screen excerpt. Authentication files are never read. Only public assistant messages are displayed;
 user prompts, reasoning and tool payloads in rollout records are ignored.
 
-`working` and `idle` follow explicit turn events; silence does not imply idle.
-`waiting` is recognized for recorded approval/input events or visible approval
-prompts; unsupported or ambiguous states remain `unknown`. Closed processes with
-retained tmux panes show `exited`. Other agents are detected by process name and use
-screen excerpts; they do not claim precise lifecycle status. One row represents each
-window; extra agents are counted and available in the detail view. Non-agent shell
-windows remain visible. Control-center windows, including their main agent panes, are excluded.
+Agent identity and status use tmux's foreground command, pane title and current
+visible screen; `/proc` is not required. `working` recognizes active terminal
+indicators, `idle` recognizes the input composer, and `waiting` recognizes approval
+menus or login prompts. These are conservative UI heuristics: changed or ambiguous
+screens remain `unknown`; silence does not imply idle. Retained dead panes show
+`exited`. Codex events supply public answers, not status. Status checks exclude
+scrollback so old progress indicators do not keep a session marked working.
+
+One row represents each window; extra agents are counted and available in Details.
+Non-agent shell windows remain visible. Control-center windows, including their
+main agent panes, are excluded.
 
 ### Claude Code support
 
-Claude Code currently has basic terminal integration: process-name detection,
-terminal capture/live Details, pane navigation, and the generic message composer.
-There is no Claude-specific session/transcript adapter, reliable working/idle
-tracking, full-answer extraction, or automatic skill onboarding. Its displayed
-message is a labeled screen excerpt; status may remain `unknown`. Generic tmux
-operations and mocked Claude detection are tested, but a real Claude Code session
-has not been verified end to end.
+Claude Code supports tmux command/title detection, visible working/idle/approval/
+login status, terminal capture/live Details, pane navigation and the generic
+message composer. Details and expanded rows retain the visible terminal excerpt
+instead of just the last few footer lines, and hide empty composers and footer
+chrome. There is no Claude transcript adapter, full-answer extraction or automatic
+skill onboarding. Content outside the available terminal capture cannot be shown.
+
+Claude UI fixtures cover status and excerpt rendering. The local Claude login
+screen is checked read-only; a complete authenticated Claude task has not been
+verified end to end.
 
 ## Development
 

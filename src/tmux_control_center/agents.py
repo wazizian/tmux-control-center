@@ -1,8 +1,7 @@
-"""Read-only Codex metadata and conservative screen fallbacks for other agents."""
+"""Tmux-derived agent status, with optional Codex metadata for public answers."""
 
 import json
 import os
-import re
 import sqlite3
 from collections import defaultdict
 from contextlib import closing, suppress
@@ -11,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from tmux_control_center.models import AgentSnapshot, Pane, Status, WindowSnapshot
+from tmux_control_center.terminal import clean_terminal, terminal_agent, terminal_status
 from tmux_control_center.tmux import Tmux, TmuxError
 
 
@@ -106,35 +106,6 @@ def message_text(content: Any) -> str:
     return ""
 
 
-def process_agents(proc_root: Path = Path("/proc")) -> dict[int, str]:
-    """Map process ancestors to their running agent, reading Linux proc without executing ps."""
-    parents: dict[int, int] = {}
-    detected: dict[int, str] = {}
-    for directory in proc_root.glob("[0-9]*"):
-        try:
-            arguments = (directory / "cmdline").read_bytes().split(b"\0")
-            stat_tail = (directory / "stat").read_text().rsplit(")", 1)[1].split()
-            pid = int(directory.name)
-            parents[pid] = int(stat_tail[1])
-            # Only executable/script names, never arbitrary prompt arguments.
-            names = {Path(arg.decode(errors="replace")).name for arg in arguments[:2]}
-            for agent in ("codex", "claude", "aider", "gemini"):
-                if names & {agent, f"{agent}.js"} and not any(
-                    arg in {b"app-server", b"exec"} for arg in arguments[1:3]
-                ):
-                    detected[pid] = agent.capitalize()
-        except OSError, ValueError, IndexError:
-            continue
-    mapped: dict[int, str] = {}
-    for pid, agent in detected.items():
-        seen: set[int] = set()
-        while pid > 1 and pid not in seen:
-            seen.add(pid)
-            mapped[pid] = agent
-            pid = parents.get(pid, 0)
-    return mapped
-
-
 class AgentCollector:
     """Collect window snapshots with cached incremental Codex readers."""
 
@@ -176,12 +147,11 @@ class AgentCollector:
             pane.window_id for pane in panes if pane.role in {"gpu", "dashboard", "main"}
         }
         threads = self.threads()
-        processes = process_agents()
         grouped: dict[str, list[AgentSnapshot]] = defaultdict(list)
         for pane in panes:
             if pane.window_id in control_windows:
                 continue
-            grouped[pane.window_id].append(self.inspect(pane, threads, processes))
+            grouped[pane.window_id].append(self.inspect(pane, threads))
         windows = []
         for snapshots in grouped.values():
             agents = [snapshot for snapshot in snapshots if snapshot.agent != "—"]
@@ -200,53 +170,38 @@ class AgentCollector:
             ),
         )
 
-    def inspect(
-        self, pane: Pane, threads: list[Thread], processes: dict[int, str]
-    ) -> AgentSnapshot:
-        """Match one pane conservatively and return structured metadata or a labeled screen excerpt."""
-        agent = processes.get(pane.pid, "—")
-        title = pane.title.rsplit(" | ", 1)[0].strip()
+    def inspect(self, pane: Pane, threads: list[Thread]) -> AgentSnapshot:
+        """Infer status from tmux only; enrich uniquely matched Codex panes with public messages."""
         screen = ""
         with suppress(TmuxError):
-            screen = self.tmux.capture(pane.pane_id, 30)
-        visible = "\n".join(screen.rstrip().splitlines()[-20:])
-        waiting = bool(
-            re.search(
-                r"(?im)^\s*(?:[›❯>]\s*)?(?:would you like to run|would you like to make|do you want to proceed)",
-                visible,
-            )
-            and re.search(r"(?im)^\s*(?:[›❯>]\s*)?1[.)]\s+Yes", visible)
-        )
+            screen = self.tmux.capture(pane.pane_id, 120, history=False)
+        agent = terminal_agent(pane, screen)
+        title = pane.title.rsplit(" | ", 1)[0].strip()
+        for indicator in ("[ ! ] Action Required | ", "[ ! ] "):
+            title = title.removeprefix(indicator)
         candidates = (
             [thread for thread in threads if thread.thread_id == pane.thread_id]
             if pane.thread_id
             else [thread for thread in threads if thread.title == title and thread.cwd == pane.cwd]
         )
         thread = candidates[0] if len(candidates) == 1 else None
-        # An exact unique title+cwd is a useful fallback when /proc is inaccessible.
-        if thread and (agent == "Codex" or pane.command in {"node", "codex"} or pane.thread_id):
+        if thread and agent == "—" and pane.command in {"node", "codex"}:
             agent = "Codex"
+        status = terminal_status(pane, agent, screen)
+        if thread and agent == "Codex":
             try:
                 reader = self.readers.setdefault(thread.path, Rollout())
-                status, message = reader.read(thread.path)
-                if pane.dead:
-                    status = Status.EXITED
-                elif pane.command in {"bash", "zsh", "fish", "sh"} and pane.pid not in processes:
-                    status = Status.UNKNOWN
-                source = "Codex events"
-                if waiting and not pane.dead:
-                    status, source = Status.WAITING, "Codex events + screen prompt"
+                _, message = reader.read(thread.path)
                 return AgentSnapshot(
-                    pane, agent, thread.title, status, message, source, thread.thread_id
+                    pane, agent, thread.title, status, message, "Codex events", thread.thread_id
                 )
             except OSError:
                 pass
-        if agent == "—" and pane.command in {"codex", "claude", "aider", "gemini"}:
-            agent = pane.command.capitalize()
-        status = Status.EXITED if pane.dead else Status.UNKNOWN
-        if waiting and not pane.dead:
-            status = Status.WAITING
-        lines = [line.strip() for line in screen.splitlines() if line.strip()]
         return AgentSnapshot(
-            pane, agent, title or pane.window_name, status, "\n".join(lines[-4:]), "screen excerpt"
+            pane,
+            agent,
+            title or pane.window_name,
+            status,
+            clean_terminal(screen),
+            "screen excerpt",
         )

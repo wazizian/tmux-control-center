@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tmux_control_center.agents import AgentCollector, Rollout, Thread, process_agents
+from tmux_control_center.agents import AgentCollector, Rollout, Thread
 from tmux_control_center.gpu import collect_gpus, parse_gpus
 from tmux_control_center.models import Pane, Status
 from tmux_control_center.tmux import Tmux
@@ -133,14 +133,14 @@ def test_title_matching_ambiguity_binding_and_dead_panes(tmp_path: Path) -> None
     path.write_text(event("task_complete", last_agent_message="Done"))
     thread = Thread("thread-1", "Training", "/project", path)
     adapter = Mock(spec=Tmux)
-    adapter.capture.return_value = "screen text"
+    adapter.capture.return_value = "› Ask Codex to do anything"
     collector = AgentCollector(adapter, tmp_path)
-    assert collector.inspect(pane(), [thread], {}).status == Status.IDLE
+    assert collector.inspect(pane(), [thread]).status == Status.IDLE
     ambiguous = [thread, replace(thread, thread_id="thread-2")]
-    assert collector.inspect(pane(), ambiguous, {}).status == Status.UNKNOWN
-    assert collector.inspect(pane(thread_id="thread-1"), ambiguous, {}).message == "Done"
-    assert collector.inspect(pane(dead=True), [thread], {}).status == Status.EXITED
-    assert collector.inspect(pane(cwd="/different"), [thread], {}).source == "screen excerpt"
+    assert collector.inspect(pane(), ambiguous).status == Status.UNKNOWN
+    assert collector.inspect(pane(thread_id="thread-1"), ambiguous).message == "Done"
+    assert collector.inspect(pane(dead=True), [thread]).status == Status.EXITED
+    assert collector.inspect(pane(cwd="/different"), [thread]).source == "screen excerpt"
 
 
 def test_database_prefers_display_name_and_supports_legacy_schema(tmp_path: Path) -> None:
@@ -161,20 +161,6 @@ def test_database_prefers_display_name_and_supports_legacy_schema(tmp_path: Path
     assert collector.threads()[0].title == "Training"
 
 
-def test_process_tree_detects_agent_without_prompt_false_positives(tmp_path: Path) -> None:
-    """Map a node-launched Codex to its shell ancestor, ignoring mentions in command arguments."""
-    for pid, parent, args in (
-        (123, 1, b"bash\0"),
-        (124, 123, b"node\0/usr/bin/codex\0"),
-        (125, 1, b"echo\0mention codex\0"),
-    ):
-        directory = tmp_path / str(pid)
-        directory.mkdir()
-        (directory / "cmdline").write_bytes(args)
-        (directory / "stat").write_text(f"{pid} (process name) S {parent} 0")
-    assert process_agents(tmp_path) == {123: "Codex", 124: "Codex"}
-
-
 def test_grouping_retains_agents_and_excludes_monitors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -188,7 +174,6 @@ def test_grouping_retains_agents_and_excludes_monitors(
         pane(pane_id="%5", role="dashboard", window_id="@2"),
     ]
     adapter.capture.return_value = "screen"
-    monkeypatch.setattr("tmux_control_center.agents.process_agents", lambda: {})
     windows = AgentCollector(adapter, tmp_path).collect("work")
     assert len(windows) == 1
     assert len(windows[0].agents) == 2
@@ -204,7 +189,6 @@ def test_structured_agent_waiting_prompt_and_reasoning_filter(tmp_path: Path) ->
     snapshot = AgentCollector(adapter, tmp_path).inspect(
         pane(),
         [Thread("id", "Training", "/project", path)],
-        {},
     )
     assert snapshot.status == Status.WAITING
     assert snapshot.message == "Public"

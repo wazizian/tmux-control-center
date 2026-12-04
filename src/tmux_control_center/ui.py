@@ -16,6 +16,7 @@ from textual.widgets import Button, DataTable, Footer, Input, Label, Static, Tab
 from tmux_control_center.agents import AgentCollector
 from tmux_control_center.gpu import collect_gpus
 from tmux_control_center.models import AgentSnapshot, GpuSnapshot, Status, WindowSnapshot
+from tmux_control_center.terminal import clean_terminal
 from tmux_control_center.tmux import Tmux, TmuxError
 
 
@@ -182,7 +183,14 @@ class DetailScreen(ModalScreen[None]):
             if agent.pane.pane_id == self.selected_pane:
                 table.move_cursor(row=index)
                 self.query_one("#latest-answer", Static).update(
-                    Text(agent.message or "No assistant message available.")
+                    Text(
+                        (
+                            "Terminal excerpt (visible output):\n\n"
+                            if agent.source == "screen excerpt"
+                            else ""
+                        )
+                        + (agent.message or "No assistant message available.")
+                    )
                 )
         if not self.available:
             self.query_one("#detail-status", Static).update(
@@ -207,7 +215,14 @@ class DetailScreen(ModalScreen[None]):
         agent = next((agent for agent in self.window.agents if agent.pane.pane_id == pane_id), None)
         if agent:
             self.query_one("#latest-answer", Static).update(
-                Text(agent.message or "No assistant message available.")
+                Text(
+                    (
+                        "Terminal excerpt (visible output):\n\n"
+                        if agent.source == "screen excerpt"
+                        else ""
+                    )
+                    + (agent.message or "No assistant message available.")
+                )
             )
         self.refresh_activity()
 
@@ -237,14 +252,7 @@ class DetailScreen(ModalScreen[None]):
                 Text(f"Activity unavailable: {message.error}", style="yellow")
             )
             return
-        lines: list[str] = []
-        for line in message.output.splitlines():
-            line = line.rstrip()
-            if line.strip() == "› Ask Codex to do anything":
-                continue
-            if line or (lines and lines[-1]):
-                lines.append(line)
-        rendered = Text("\n".join(lines).strip("\n") or "No terminal output yet.")
+        rendered = Text(clean_terminal(message.output) or "No terminal output yet.")
         activity = self.query_one("#activity", Static)
         changed = activity.content != rendered
         if changed:
@@ -523,7 +531,14 @@ class DashboardApp(App[None]):
         else:
             title = f"{agent.title} · {agent.pane.pane_id} · {agent.status} · {agent.source}"
             answer = self.query_one("#answer", Static)
-            latest = Text(agent.message or "No assistant message available.")
+            latest = Text(
+                (
+                    "Terminal excerpt (visible output):\n\n"
+                    if agent.source == "screen excerpt"
+                    else ""
+                )
+                + (agent.message or "No assistant message available.")
+            )
             if answer.content != latest:
                 answer.update(latest)
         if self.stale:

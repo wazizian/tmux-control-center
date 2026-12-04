@@ -286,3 +286,37 @@ async def test_details_agent_selection_rejects_old_capture_and_handles_errors() 
         await pilot.pause()
         assert "Pane closed" in str(detail.query_one("#detail-status", Static).content)
         adapter.focus.assert_not_called()
+
+
+async def test_claude_details_shows_answer_above_empty_composer() -> None:
+    """Render Claude terminal content in Details and expanded rows without footer noise."""
+    adapter = Mock(spec=Tmux)
+    adapter.capture.return_value = (
+        "● Claude response\n  useful detail\n"
+        + "\n" * 25
+        + "────\n❯ \xa0\n────\n⏵⏵ auto mode on (shift+tab to cycle)"
+    )
+    original = window("@1", "%1", "Claude Code")
+    agent = replace(
+        original.primary,
+        agent="Claude",
+        message="● Claude response\n  useful detail",
+        source="screen excerpt",
+    )
+    collector = Mock(spec=AgentCollector)
+    collector.collect.return_value = [WindowSnapshot(agent, (agent,))]
+    app = DashboardApp(adapter, "test", collector)
+    async with app.run_test(size=(100, 24)) as pilot:
+        await pilot.pause()
+        await pilot.press("d")
+        await pilot.pause()
+        assert isinstance(app.screen, DetailScreen)
+        activity = str(app.screen.query_one("#activity", Static).content)
+        assert "Claude response\n  useful detail" in activity
+        assert "auto mode" not in activity
+        answer = str(app.screen.query_one("#latest-answer", Static).content)
+        assert "Terminal excerpt" in answer
+        assert "Claude response" in answer
+        await pilot.press("escape", "tab")
+        await pilot.pause()
+        assert "Claude response" in str(app.query_one("#answer", Static).content)
