@@ -38,6 +38,61 @@ Codex read the skill and acknowledge readiness; it does not assign other agents 
 Normal tmux navigation, resizing and zoom work. Closing a monitor pane leaves agents
 running. `--agent-command 'bash'` substitutes a shell for Codex.
 
+### Global launch prefix
+
+Create the user-wide config once:
+
+```sh
+tcc config --init
+```
+
+Edit `~/.config/tcc/config.toml` (or `$XDG_CONFIG_HOME/tcc/config.toml`):
+
+```toml
+[launch]
+agent_prefix = "nice -n 10"
+```
+
+That prefix is applied automatically to every main agent launched with `tcc`,
+including Codex, Claude and custom commands. It does not wrap the GPU monitor or
+dashboard. The generated template starts with an empty prefix; choose the command
+you want. `tcc config` prints the path and `--init` never overwrites existing settings.
+
+```sh
+tcc launch --agent-command claude             # uses the global prefix
+tcc launch --agent-prefix 'env MY_SETTING=1'  # replaces the configured prefix
+tcc launch --agent-prefix ''                 # no prefix for this launch
+tcc launch --config /path/to/config.toml     # alternative config file
+```
+
+Precedence: explicit `--agent-prefix` (including empty) → config → no prefix.
+A missing default config is fine; a missing explicitly selected file, invalid TOML,
+or unknown setting is reported. Settings affect new launches; existing panes are
+not restarted or modified. The personal config is outside this repository.
+
+### Custom agent commands and prefixes
+
+```sh
+uv run tcc launch --agent-command 'claude'
+uv run tcc launch --agent-command 'codex' --agent-prefix 'nice -n 10'
+uv run tcc launch --agent-command 'claude' --agent-prefix 'env MY_SETTING="some value"'
+uv run tcc launch --agent-command 'codex --model my-model' --agent-prefix '/path/to/wrapper --option'
+```
+
+The prefix runs before the agent executable and its arguments in every main pane.
+Quoted arguments are preserved. `--agent-command` also accepts a complete wrapped
+command, but the separate `--agent-prefix` option retains Codex identification for
+automatic skill onboarding. Claude and other agents are not automatically onboarded.
+Wrappers that change PATH can resolve the agent themselves; only the outermost
+executable is checked locally. If the wrapper requires interaction, finish it and
+use `tcc onboard %ID` once Codex is ready.
+
+Commands are argument lists, not shell programs: `$VAR`, `~`, pipes and redirects
+are not expanded. Use an executable wrapper script for shell setup. Existing
+windows are reused without restarting agents; choose a new `--name` to launch a
+different command. The master skill tells the control-center agent to delegate
+implementation to worker panes, even when the user says "fix" or "implement".
+
 ## Monitor and interact
 
 ```sh

@@ -1,12 +1,14 @@
 """Integration tests use only a uniquely named disposable tmux server."""
 
 import json
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -158,3 +160,57 @@ async def test_expanded_dashboard_sends_to_real_pane_without_switching(tmux: Tmu
         await pilot.pause()
         assert "Message from the expanded dashboard" in tmux.capture(target)
         assert tmux.run("display-message", "-p", "-t", "test:", "#{window_id}") == selected
+
+
+@pytest.mark.parametrize("prefix_mode", ["cli", "global"])
+def test_cli_launch_executes_prefix_and_preserves_agent_arguments(
+    tmux: Tmux, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix_mode: str
+) -> None:
+    """Launch through a real wrapper in isolated tmux; verify environment and unexpanded arguments."""
+    record = tmp_path / "observed.json"
+    wrapper = tmp_path / "prefix wrapper.py"
+    wrapper.write_text(
+        "import os, sys\n"
+        "os.environ['TCC_WRAPPER_CHECK'] = sys.argv[1]\n"
+        "os.execvp(sys.argv[2], sys.argv[2:])\n"
+    )
+    agent = tmp_path / "agent.py"
+    agent.write_text(
+        "import json, os, pathlib, sys, time\n"
+        "pathlib.Path(sys.argv[1]).write_text(json.dumps([os.environ['TCC_WRAPPER_CHECK'], sys.argv[2:]]))\n"
+        "time.sleep(30)\n"
+    )
+    literal = "literal $(echo no) ; spaces"
+    prefix = shlex.join([sys.executable, str(wrapper), "prefix value"])
+    prefix_options = ["--agent-prefix", prefix]
+    if prefix_mode == "global":
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+        config = tmp_path / "tcc" / "config.toml"
+        config.parent.mkdir()
+        config.write_text("[launch]\nagent_prefix = " + json.dumps(prefix) + "\n")
+        prefix_options = []
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tmux_control_center",
+            "--socket",
+            str(tmux.socket),
+            "launch",
+            "--session",
+            "test",
+            "--no-onboard",
+            *prefix_options,
+            "--agent-command",
+            shlex.join([sys.executable, str(agent), str(record), literal]),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert completed.stdout.strip().startswith("@")
+    deadline = time.monotonic() + 3
+    while not record.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert json.loads(record.read_text()) == ["prefix value", [literal]]

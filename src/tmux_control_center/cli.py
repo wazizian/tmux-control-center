@@ -9,6 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from tmux_control_center.agents import AgentCollector
+from tmux_control_center.config import config_path, init_config, load_prefix
 from tmux_control_center.onboarding import install_skill, onboard
 from tmux_control_center.tmux import Tmux, TmuxError
 from tmux_control_center.ui import DashboardApp, GpuApp
@@ -26,7 +27,27 @@ def parser() -> argparse.ArgumentParser:
         "--no-onboard", action="store_true", help="Skip the Codex skill setup message"
     )
     launch.add_argument("--agents", type=int, default=1, choices=range(1, 5))
-    launch.add_argument("--agent-command", default="codex", help="Command for each main pane")
+    launch.add_argument(
+        "--agent-command", default="codex", help="Agent executable and arguments for each main pane"
+    )
+    launch.add_argument(
+        "--agent-prefix",
+        default=None,
+        metavar="COMMAND",
+        help="Override the configured global prefix; use an empty string to disable it",
+    )
+    launch.add_argument(
+        "--config", type=Path, help="Use this TOML config instead of the user-wide default"
+    )
+    config = commands.add_parser("config", help="Show the global config path or create a template")
+    config.add_argument(
+        "--init",
+        action="store_true",
+        help="Create a template without overwriting existing settings",
+    )
+    config.add_argument(
+        "--config", type=Path, help="Use this path instead of the user-wide default"
+    )
     for name in ("dashboard", "list"):
         command = commands.add_parser(
             name, help="Display agent tabs" if name == "dashboard" else "JSON snapshot of tabs"
@@ -57,6 +78,25 @@ def parser() -> argparse.ArgumentParser:
     return cli
 
 
+def launch_command(command: str, prefix: str = "") -> tuple[list[str], bool]:
+    """Parse an agent and optional wrapper into literal argv; return argv and Codex identity."""
+    agent_arguments = shlex.split(command)
+    prefix_arguments = shlex.split(prefix)
+    if not agent_arguments:
+        raise TmuxError("--agent-command must include an executable.")
+    is_codex = Path(agent_arguments[0]).name == "codex"
+    arguments = [*prefix_arguments, *agent_arguments]
+    executable = shutil.which(arguments[0])
+    if executable is None:
+        raise TmuxError(
+            f"Launch executable {arguments[0]!r} not found. "
+            "Use an installed executable; for environment assignments use 'env KEY=value'."
+        )
+    # Resolve only the outer command: wrappers such as env may provide their own PATH.
+    arguments[0] = executable
+    return arguments, is_codex
+
+
 def main() -> None:
     """Dispatch CLI arguments to tmux or Textual; exit with a readable error on failure."""
     cli = parser()
@@ -64,15 +104,19 @@ def main() -> None:
     tmux = Tmux(arguments.socket)
     try:
         match arguments.command:
+            case "config":
+                selected = arguments.config or config_path()
+                print(init_config(selected) if arguments.init else selected.expanduser())
             case "launch":
+                configured_prefix = load_prefix(arguments.config)
+                prefix = (
+                    arguments.agent_prefix
+                    if arguments.agent_prefix is not None
+                    else configured_prefix
+                )
                 session = arguments.session or tmux.run("display-message", "-p", "#{session_name}")
-                agent_command = shlex.split(arguments.agent_command)
-                if not agent_command or not shutil.which(agent_command[0]):
-                    raise TmuxError(
-                        "Agent executable not found; install Codex or use --agent-command."
-                    )
-                agent_command[0] = str(shutil.which(agent_command[0]))
-                should_onboard = not arguments.no_onboard and Path(agent_command[0]).name == "codex"
+                agent_command, is_codex = launch_command(arguments.agent_command, prefix)
+                should_onboard = not arguments.no_onboard and is_codex
                 skill_path = install_skill() if should_onboard else None
                 window_id = tmux.launch(session, arguments.name, agent_command, arguments.agents)
                 print(window_id)

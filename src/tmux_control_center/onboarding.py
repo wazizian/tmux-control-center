@@ -65,6 +65,8 @@ def onboard(tmux: Tmux, pane_id: str, skill_path: Path, wait: float = 15) -> boo
         f"You are the main control-center agent in pane {pane_id}, tmux session {pane.session!r}. "
         f"The exact command available here is: {shlex.join(command)} . "
         "Use that command in place of tcc in the skill examples. "
+        "Your master role is coordination: delegate implementation requests to dedicated worker panes; "
+        "do not code or edit project source yourself. "
         "Load the skill, then briefly acknowledge readiness. "
         "Do not send tasks to other panes merely because of this setup message."
     )
