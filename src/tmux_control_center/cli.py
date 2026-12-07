@@ -11,6 +11,14 @@ from pathlib import Path
 from tmux_control_center.agents import AgentCollector
 from tmux_control_center.config import config_path, init_config, load_prefix
 from tmux_control_center.onboarding import install_skill, onboard
+from tmux_control_center.recovery import (
+    cancel_schedule,
+    restore,
+    schedule,
+    scheduled_time,
+    session_id,
+    worker,
+)
 from tmux_control_center.tmux import Tmux, TmuxError
 from tmux_control_center.ui import DashboardApp, GpuApp
 
@@ -75,6 +83,34 @@ def parser() -> argparse.ArgumentParser:
     bind = commands.add_parser("bind", help="Associate a pane with an explicit Codex thread ID")
     bind.add_argument("pane")
     bind.add_argument("thread_id")
+    scheduled = commands.add_parser(
+        "save-at", help="Schedule agent shutdown and write a recovery .txt"
+    )
+    scheduled.add_argument("--at", required=True, help="ISO date/time with UTC offset")
+    scheduled.add_argument("--output", type=Path, required=True)
+    scheduled.add_argument("--session", help="Limit to one tmux session; default is all sessions")
+    scheduled.add_argument("--timeout", type=float, default=120)
+    scheduled.add_argument("--interval", type=float, default=2)
+    recovery_bind = commands.add_parser(
+        "recovery-bind", help="Bind a verified resume UUID to a pane"
+    )
+    recovery_bind.add_argument("pane")
+    recovery_bind.add_argument("agent", choices=["Codex", "Claude"])
+    recovery_bind.add_argument("session_id")
+    recovery_restore = commands.add_parser(
+        "restore", help="Preview or execute saved resume commands"
+    )
+    recovery_restore.add_argument("file", type=Path)
+    recovery_restore.add_argument("--session", default="restored")
+    recovery_restore.add_argument(
+        "--execute", action="store_true", help="Launch the previewed commands"
+    )
+    cancel = commands.add_parser(
+        "cancel-save", help="Cancel a scheduled save before shutdown starts"
+    )
+    cancel.add_argument("file", type=Path)
+    save_worker = commands.add_parser("_save-worker", help=argparse.SUPPRESS)
+    save_worker.add_argument("file", type=Path)
     return cli
 
 
@@ -104,6 +140,35 @@ def main() -> None:
     tmux = Tmux(arguments.socket)
     try:
         match arguments.command:
+            case "save-at":
+                name = schedule(
+                    tmux,
+                    scheduled_time(arguments.at),
+                    arguments.output,
+                    arguments.session,
+                    arguments.timeout,
+                    arguments.interval,
+                )
+                print(f"Scheduled in tmux session {name}; recovery file: {arguments.output}")
+            case "_save-worker":
+                worker(tmux, arguments.file)
+            case "cancel-save":
+                cancel_schedule(tmux, arguments.file)
+                print("Cancellation requested; the worker will checkpoint and stop sending keys.")
+            case "recovery-bind":
+                identifier = session_id(arguments.session_id)
+                tmux.validate_pane(arguments.pane)
+                tmux.run("set-option", "-p", "-t", arguments.pane, "@tcc_recovery_id", identifier)
+                tmux.run(
+                    "set-option", "-p", "-t", arguments.pane, "@tcc_recovery_agent", arguments.agent
+                )
+            case "restore":
+                commands = restore(tmux, arguments.file, arguments.session, arguments.execute)
+                print("\n".join(commands) or "No verified session IDs found.")
+                if not arguments.execute:
+                    print(
+                        "Preview only. Inspect the recovery file for missing IDs/errors; add --execute to launch."
+                    )
             case "config":
                 selected = arguments.config or config_path()
                 print(init_config(selected) if arguments.init else selected.expanduser())

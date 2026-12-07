@@ -8,6 +8,7 @@ import sys
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC
 from pathlib import Path
 
 import pytest
@@ -214,3 +215,105 @@ def test_cli_launch_executes_prefix_and_preserves_agent_arguments(
     while not record.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert json.loads(record.read_text()) == ["prefix value", [literal]]
+
+
+@pytest.mark.parametrize("return_to_shell", [True, False])
+def test_scheduled_shutdown_saves_exit_id_and_preserves_shell(
+    tmux: Tmux, tmp_path: Path, return_to_shell: bool
+) -> None:
+    """Use a disposable terminal agent; verify EOF delivery and preservation of its shell."""
+    from datetime import datetime, timedelta
+
+    from tmux_control_center.recovery import schedule
+
+    identifier = "12345678-1234-1234-1234-123456789abc"
+    executable = tmp_path / "fake_agent.py"
+    executable.write_text(
+        "import os, sys, termios, tty\n"
+        "original = termios.tcgetattr(0)\n"
+        "tty.setraw(0)\n"
+        "print('Claude Code v1.0 ready', flush=True)\n"
+        "while os.read(0, 1) != b'\\x04': pass\n"
+        "termios.tcsetattr(0, termios.TCSANOW, original)\n"
+        f"print('\\nclaude --resume {identifier}', flush=True)\n"
+        + ("os.execv('/bin/sh', ['sh'])\n" if return_to_shell else "sys.exit(0)\n")
+    )
+    command = "exec " + shlex.join([sys.executable, str(executable)])
+    target = tmux.run("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "test:", command)
+    tmux.run("select-pane", "-t", target, "-T", "Claude Code")
+    deadline = time.monotonic() + 3
+    while "ready" not in tmux.capture(target) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert "ready" in tmux.capture(target)
+    path = tmp_path / "reboot.txt"
+    schedule(tmux, datetime.now(UTC) + timedelta(seconds=2), path, "test", 4, 1)
+    deadline = time.monotonic() + 10
+    saved = {}
+    while time.monotonic() < deadline:
+        saved = json.loads(path.read_text())
+        if saved["state"] not in {"scheduled", "stopping"}:
+            break
+        time.sleep(0.1)
+    assert saved["state"] == "complete", saved
+    result = next(record for record in saved["records"] if record["pane"]["pane_id"] == target)
+    assert result["session_id"] == identifier
+    assert result["attempts"] == 1
+    assert result["state"] == "stopped"
+    if return_to_shell:
+        assert next(pane for pane in tmux.panes() if pane.pane_id == target).command == "sh"
+    assert "claude --resume" in result["resume_command"]
+
+
+def test_cancel_scheduled_worker_keeps_targets_untouched(tmux: Tmux, tmp_path: Path) -> None:
+    """Cancel a detached worker and verify its checkpoint before the deadline."""
+    from datetime import datetime, timedelta
+
+    from tmux_control_center.recovery import cancel_schedule, schedule
+
+    path = tmp_path / "cancel.txt"
+    initial = tmux.panes("test")
+    schedule(tmux, datetime.now(UTC) + timedelta(seconds=30), path, "test", 4, 1)
+    cancel_schedule(tmux, path)
+    deadline = time.monotonic() + 5
+    while json.loads(path.read_text())["state"] == "scheduled" and time.monotonic() < deadline:
+        time.sleep(0.1)
+    saved = json.loads(path.read_text())
+    assert saved["state"] == "cancelled"
+    assert all(record["attempts"] == 0 for record in saved["records"])
+    assert tmux.panes("test") == initial
+
+
+def test_restore_recreates_grouped_panes_with_literal_arguments(tmux: Tmux, tmp_path: Path) -> None:
+    """Restore via a harmless prefix stub, preserving grouping and quoted working directories."""
+    from tmux_control_center.recovery import restore, save
+
+    folder = tmp_path / "project with spaces"
+    folder.mkdir()
+    stub = tmp_path / "fake-resume.sh"
+    stub.write_text("printf '%s\\n' \"$@\"\nexec sleep 60\n")
+    records = []
+    for index, window in enumerate(("@old1", "@old1", "@old2")):
+        records.append(
+            {
+                "pane": {
+                    "session": "old",
+                    "window_id": window,
+                    "window_name": "project",
+                    "cwd": str(folder),
+                },
+                "agent": "Codex" if index == 0 else "Claude",
+                "session_id": f"12345678-1234-1234-1234-123456789ab{index}",
+                "layout": "invalid layout falls back to tiled",
+            }
+        )
+    path = tmp_path / "restore.txt"
+    save(path, {"version": 1, "prefix": ["/bin/sh", str(stub)], "records": records})
+    commands = restore(tmux, path, "recovered", True)
+    assert len(commands) == 3
+    panes = tmux.panes("recovered")
+    assert len(panes) == 3
+    assert len({pane.window_id for pane in panes}) == 2
+    assert all(pane.cwd == str(folder) for pane in panes)
+    with pytest.raises(TmuxError):
+        restore(tmux, path, "recovered", True)
+    assert len(tmux.panes("recovered")) == 3

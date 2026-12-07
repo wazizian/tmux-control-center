@@ -178,6 +178,83 @@ Claude UI fixtures cover status and excerpt rendering. The local Claude login
 screen is checked read-only; a complete authenticated Claude task has not been
 verified end to end.
 
+## Scheduled shutdown and recovery
+
+Schedule a **one-shot** save and graceful shutdown at an absolute time with a UTC
+offset (the offset avoids daylight-saving ambiguity):
+
+```sh
+tcc save-at --at '2026-12-07T02:00:00+01:00' --output ~/tcc-recovery.txt
+```
+
+This targets Codex and Claude panes across all sessions on the selected tmux server,
+including the control center's main agents. Add `--session NAME` to restrict the
+scope, or put `--socket NAME` before `save-at` for another tmux server. Shells,
+GPU/dashboard monitors and other programs are recorded but are not sent Ctrl-D.
+GitHub Copilot CLI has no session-ID or shutdown/restore adapter in this version;
+it is skipped by recovery and its Ctrl-D behavior has not been verified.
+The worker runs in a separate `tcc-save` session, so closing the invoking terminal
+does not cancel it. Only one save worker may run per server.
+
+The file is created immediately, then refreshed at the deadline to include newly
+opened panes. Before sending any keys, the worker checkpoints all targets. It
+sends one Ctrl-D per agent per round, rechecking pane identity and foreground
+command every time. The defaults are a two-second interval and a two-minute total
+shutdown timeout (`--interval` and `--timeout` override these). Agents that do not
+exit are recorded as `timeout`; there is no force-kill fallback.
+A disposable real-CLI check found that Codex 0.174.0 exited its sign-in screen
+after one Ctrl-D, while Claude 2.1.335 ignored three Ctrl-D attempts at its initial
+theme selector. Authenticated idle/working sessions remain unverified; EOF is not
+a universal exit command across all UI states. Unexpected pane
+replacement, missing panes or uncertain foreground programs stop further keys to
+that pane. No tmux polling approach can eliminate every foreground-change race;
+avoid manually replacing agents while shutdown is running.
+
+The UTF-8 `.txt` file contains readable JSON: session/tab/pane metadata, working
+directories, original window layouts, before/after terminal captures (up to 2,000
+lines each), verified UUIDs, quoted resume commands, attempt counts and outcomes.
+It is written atomically with owner-only permissions and synced to disk after
+each attempt. Existing files are never overwritten by a new schedule. A `partial`
+result, `stopped_missing_id`, or an interrupted `stopping` state needs review.
+
+Codex IDs come from an unambiguous local thread match or explicit binding. New
+`codex resume UUID` / `claude --resume UUID` exit banners also supply IDs; stale
+banners present before shutdown are ignored. Missing or conflicting IDs are never
+replaced with the most recent session. If the agent does not print an exit banner,
+you can bind a known ID **before scheduling**:
+
+```sh
+tcc recovery-bind %12 Claude 12345678-1234-1234-1234-123456789abc
+```
+
+Cancel a pending or running save (already exited agents stay exited):
+
+```sh
+tcc cancel-save ~/tcc-recovery.txt
+```
+
+After reboot, preview the commands, then explicitly restore into a new session:
+
+```sh
+tcc restore ~/tcc-recovery.txt
+tcc restore ~/tcc-recovery.txt --session recovered --execute
+tmux attach -t recovered
+```
+
+Restore groups agent panes by their original tabs, deduplicates shared session IDs
+and uses the original layout when every pane in a tab is restorable; otherwise it
+tiles the restored agents. Missing IDs are skipped; missing working directories or
+invalid IDs abort validation before launch. An existing destination session is not
+reused. The saved global launch prefix is applied; arbitrary per-agent launch flags,
+remote environments, non-agent programs and the control-center UI are not recreated.
+Run `tcc launch --session recovered` to add the control center again.
+
+Keep the file on persistent storage, along with project files and the original
+Codex/Claude session stores (normally `~/.codex` and `~/.claude`). The text file is a
+recovery manifest, **not a backup of those stores**. A reboot before the scheduled
+time stops the worker; it is not automatically rescheduled. Saving does not reboot
+the server, and an interrupted schedule cannot guarantee that every agent exited.
+
 ## Development
 
 ```sh
